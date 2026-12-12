@@ -1,3 +1,4 @@
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { SiteFooter } from './components/SiteFooter';
 import { SiteHeader } from './components/SiteHeader';
@@ -229,7 +230,19 @@ function AppShell() {
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 transition-colors dark:bg-zinc-950 dark:text-zinc-100">
       <SiteHeader />
-      <main className="flex-1">{renderRoute()}</main>
+      <main className="flex-1">
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={pathname}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          >
+            {renderRoute()}
+          </motion.div>
+        </AnimatePresence>
+      </main>
       <SiteFooter isDark={isDark} onToggleTheme={toggleTheme} />
     </div>
   );
@@ -237,8 +250,10 @@ function AppShell() {
 
 export default function App() {
   return (
-    <RouterProvider>
-      <AppShell />
-    </RouterProvider>
+    <MotionConfig reducedMotion="user">
+      <RouterProvider>
+        <AppShell />
+      </RouterProvider>
+    </MotionConfig>
   );
 }

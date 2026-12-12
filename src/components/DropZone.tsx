@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Lock, Upload } from 'lucide-react';
+import { motion } from 'motion/react';
 
 interface DropZoneProps {
   onFilesSelected: (files: File[]) => void;
@@ -50,10 +51,13 @@ export function DropZone({
   };
 
   return (
-    <div
+    <motion.div
       role="button"
       tabIndex={0}
       aria-label={headline}
+      whileHover={{ scale: 1.005 }}
+      whileTap={{ scale: 0.996 }}
+      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
       onClick={() => inputRef.current?.click()}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -64,12 +68,12 @@ export function DropZone({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`group relative cursor-pointer rounded-2xl border-2 border-dashed transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+      className={`group relative cursor-pointer overflow-hidden rounded-2xl border-2 border-dashed transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
         compact ? 'px-6 py-8' : 'px-6 py-12 sm:px-10 sm:py-14'
       } ${
         isDragging
-          ? 'border-indigo-600 bg-indigo-50/90 shadow-lg shadow-indigo-500/10 dark:border-indigo-400 dark:bg-indigo-950/40'
-          : 'border-slate-300 bg-white hover:border-indigo-400 hover:bg-indigo-50/30 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-indigo-500 dark:hover:bg-zinc-900/80'
+          ? 'animate-dropzone-glow border-indigo-600 bg-indigo-50/90 dark:border-indigo-400 dark:bg-indigo-950/40'
+          : 'border-slate-300 bg-white/95 hover:border-indigo-400 hover:bg-indigo-50/30 dark:border-zinc-700 dark:bg-zinc-900/95 dark:hover:border-indigo-500 dark:hover:bg-zinc-900/80'
       }`}
     >
       <input
@@ -85,15 +89,17 @@ export function DropZone({
       />
 
       <div className="flex flex-col items-center text-center">
-        <div
-          className={`mb-4 flex h-14 w-14 items-center justify-center rounded-2xl transition-transform duration-200 group-hover:scale-105 ${
+        <motion.div
+          animate={isDragging ? { y: [-2, 2, -2], scale: 1.08 } : { y: 0, scale: 1 }}
+          transition={isDragging ? { repeat: Infinity, duration: 1 } : { duration: 0.2 }}
+          className={`mb-4 flex h-14 w-14 items-center justify-center rounded-2xl transition-colors duration-200 ${
             isDragging
               ? 'bg-indigo-600 text-white'
-              : 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/80 dark:text-indigo-400'
+              : 'bg-indigo-50 text-indigo-600 group-hover:bg-indigo-100 dark:bg-indigo-950/80 dark:text-indigo-400'
           }`}
         >
           <Upload className="h-6 w-6" aria-hidden="true" />
-        </div>
+        </motion.div>
 
         <p className="font-display text-lg font-semibold text-slate-900 dark:text-zinc-100 sm:text-xl">
           {isDragging ? 'Release to load images locally' : headline}
@@ -102,7 +108,7 @@ export function DropZone({
         <p className="mt-1.5 max-w-lg text-sm text-slate-600 dark:text-zinc-400">{subline}</p>
 
         <div className="mt-5 flex flex-wrap items-center justify-center gap-4">
-          <span className="inline-flex min-h-[42px] items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition-all duration-200 group-hover:from-indigo-500 group-hover:to-violet-500 whitespace-nowrap shrink-0">
+          <span className="btn-shine inline-flex min-h-[42px] items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition-all duration-200 group-hover:from-indigo-500 group-hover:to-violet-500 whitespace-nowrap shrink-0">
             {buttonLabel}
           </span>
         </div>
@@ -112,6 +118,6 @@ export function DropZone({
           <span>100% client-side · Your files never leave your device</span>
         </div>
       </div>
-    </div>
+    </motion.div>
   );
 }

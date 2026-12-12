@@ -2,6 +2,7 @@ import heic2any from 'heic2any';
 import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
 import exifr from 'exifr';
+import { ImageEditState, isEditStateModified, renderEditedCanvas } from './imageEditor';
 
 export interface DecodedImage {
   canvas: HTMLCanvasElement;
@@ -42,6 +43,13 @@ export function replaceExtension(filename: string, newExt: string): string {
 export function getFileExtension(filename: string): string {
   const dotIndex = filename.lastIndexOf('.');
   return dotIndex >= 0 ? filename.slice(dotIndex + 1).toLowerCase() : '';
+}
+
+export function getSourceFormatLabel(file: File): string {
+  const ext = getFileExtension(file.name).toUpperCase();
+  if (ext) return ext === 'JPEG' ? 'JPG' : ext;
+  const mime = file.type.split('/')[1]?.toUpperCase();
+  return mime || 'IMAGE';
 }
 
 export function isHeicFile(file: File): boolean {
@@ -132,6 +140,7 @@ export async function decodeFileToCanvas(file: File): Promise<{
   canvas: HTMLCanvasElement;
   width: number;
   height: number;
+  originalPreviewUrl: string;
 }> {
   let sourceBlob: Blob = file;
 
@@ -166,7 +175,12 @@ export async function decodeFileToCanvas(file: File): Promise<{
   }
   ctx.drawImage(img, 0, 0, width, height);
 
-  return { canvas, width, height };
+  return {
+    canvas,
+    width,
+    height,
+    originalPreviewUrl: URL.createObjectURL(sourceBlob),
+  };
 }
 
 export function canvasToBlob(
@@ -175,7 +189,6 @@ export function canvasToBlob(
   quality = 0.9,
 ): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    // If converting to JPEG, composite onto solid white so transparent areas do not turn black
     let targetCanvas = canvas;
     if (mimeType === 'image/jpeg') {
       const flat = document.createElement('canvas');
@@ -206,46 +219,79 @@ export function canvasToBlob(
   });
 }
 
+function getWorkingCanvas(
+  baseCanvas: HTMLCanvasElement,
+  edits?: ImageEditState,
+): HTMLCanvasElement {
+  if (edits && isEditStateModified(edits)) {
+    return renderEditedCanvas(baseCanvas, edits);
+  }
+  return baseCanvas;
+}
+
 export async function convertImageFile(
   file: File,
   targetMime: 'image/jpeg' | 'image/png' | 'image/webp',
   quality = 0.9,
+  options?: {
+    sourceCanvas?: HTMLCanvasElement;
+    originalPreviewUrl?: string;
+    edits?: ImageEditState;
+  },
 ): Promise<{
   blob: Blob;
   width: number;
   height: number;
+  originalWidth: number;
+  originalHeight: number;
   previewUrl: string;
+  sourceCanvas: HTMLCanvasElement;
+  originalPreviewUrl: string;
 }> {
-  // Fast direct path for HEIC -> JPG / PNG using heic2any when applicable
-  if (isHeicFile(file) && (targetMime === 'image/jpeg' || targetMime === 'image/png')) {
-    try {
-      const result = await heic2any({
-        blob: file,
-        toType: targetMime,
-        quality: targetMime === 'image/jpeg' ? quality : undefined,
-      });
-      const outBlob = Array.isArray(result) ? result[0] : result;
-      const img = await decodeBlobToImageElement(outBlob, file.name);
-      return {
-        blob: outBlob,
-        width: img.naturalWidth,
-        height: img.naturalHeight,
-        previewUrl: URL.createObjectURL(outBlob),
-      };
-    } catch {
-      throw new Error(
-        `Unable to convert HEIC photo "${file.name}". The file may be corrupted or use an unsupported codec profile.`,
-      );
-    }
+  const hasEdits = Boolean(options?.edits && isEditStateModified(options.edits));
+
+  // Fast direct path for unedited HEIC -> JPG / PNG when no cached canvas yet
+  if (
+    !options?.sourceCanvas &&
+    !hasEdits &&
+    isHeicFile(file) &&
+    (targetMime === 'image/jpeg' || targetMime === 'image/png')
+  ) {
+    const decoded = await decodeFileToCanvas(file);
+    const outBlob = await canvasToBlob(decoded.canvas, targetMime, quality);
+    return {
+      blob: outBlob,
+      width: decoded.width,
+      height: decoded.height,
+      originalWidth: decoded.width,
+      originalHeight: decoded.height,
+      previewUrl: URL.createObjectURL(outBlob),
+      sourceCanvas: decoded.canvas,
+      originalPreviewUrl: decoded.originalPreviewUrl,
+    };
   }
 
-  const { canvas, width, height } = await decodeFileToCanvas(file);
-  const blob = await canvasToBlob(canvas, targetMime, quality);
+  let sourceCanvas = options?.sourceCanvas;
+  let originalPreviewUrl = options?.originalPreviewUrl;
+
+  if (!sourceCanvas || !originalPreviewUrl) {
+    const decoded = await decodeFileToCanvas(file);
+    sourceCanvas = decoded.canvas;
+    originalPreviewUrl = decoded.originalPreviewUrl;
+  }
+
+  const workingCanvas = getWorkingCanvas(sourceCanvas, options?.edits);
+  const blob = await canvasToBlob(workingCanvas, targetMime, quality);
+
   return {
     blob,
-    width,
-    height,
+    width: workingCanvas.width,
+    height: workingCanvas.height,
+    originalWidth: sourceCanvas.width,
+    originalHeight: sourceCanvas.height,
     previewUrl: URL.createObjectURL(blob),
+    sourceCanvas,
+    originalPreviewUrl,
   };
 }
 
@@ -253,6 +299,11 @@ export async function compressToTargetKb(
   file: File,
   targetKb: number,
   outputMime: 'image/jpeg' | 'image/webp' = 'image/jpeg',
+  options?: {
+    sourceCanvas?: HTMLCanvasElement;
+    originalPreviewUrl?: string;
+    edits?: ImageEditState;
+  },
 ): Promise<{
   blob: Blob;
   width: number;
@@ -262,23 +313,34 @@ export async function compressToTargetKb(
   qualityUsed: number;
   scaledDown: boolean;
   previewUrl: string;
+  sourceCanvas: HTMLCanvasElement;
+  originalPreviewUrl: string;
 }> {
   const targetBytes = Math.max(2048, Math.round(targetKb * 1024));
-  const { canvas: baseCanvas, width: originalWidth, height: originalHeight } =
-    await decodeFileToCanvas(file);
+
+  let sourceCanvas = options?.sourceCanvas;
+  let originalPreviewUrl = options?.originalPreviewUrl;
+
+  if (!sourceCanvas || !originalPreviewUrl) {
+    const decoded = await decodeFileToCanvas(file);
+    sourceCanvas = decoded.canvas;
+    originalPreviewUrl = decoded.originalPreviewUrl;
+  }
+
+  const baseCanvas = getWorkingCanvas(sourceCanvas, options?.edits);
+  const baseWidth = baseCanvas.width;
+  const baseHeight = baseCanvas.height;
 
   const searchQualityOnCanvas = async (
     workCanvas: HTMLCanvasElement,
     minQ: number,
     maxQ: number,
   ): Promise<{ blob: Blob; quality: number } | null> => {
-    // Check maxQ first
     const maxBlob = await canvasToBlob(workCanvas, outputMime, maxQ);
     if (maxBlob.size <= targetBytes) {
       return { blob: maxBlob, quality: maxQ };
     }
 
-    // Check minQ to see if target is achievable at this resolution
     const minBlob = await canvasToBlob(workCanvas, outputMime, minQ);
     if (minBlob.size > targetBytes) {
       return null;
@@ -304,31 +366,31 @@ export async function compressToTargetKb(
     return { blob: bestBlob, quality: bestQ };
   };
 
-  // Try full dimensions first
   const fullResAttempt = await searchQualityOnCanvas(baseCanvas, 0.08, 0.94);
   if (fullResAttempt) {
     return {
       blob: fullResAttempt.blob,
-      width: originalWidth,
-      height: originalHeight,
-      originalWidth,
-      originalHeight,
+      width: baseWidth,
+      height: baseHeight,
+      originalWidth: sourceCanvas.width,
+      originalHeight: sourceCanvas.height,
       qualityUsed: Math.round(fullResAttempt.quality * 100),
       scaledDown: false,
       previewUrl: URL.createObjectURL(fullResAttempt.blob),
+      sourceCanvas,
+      originalPreviewUrl,
     };
   }
 
-  // Progressively scale down dimensions until target KB is reached cleanly
   let scale = 0.84;
   let lastBlob = await canvasToBlob(baseCanvas, outputMime, 0.12);
-  let lastWidth = originalWidth;
-  let lastHeight = originalHeight;
+  let lastWidth = baseWidth;
+  let lastHeight = baseHeight;
   let lastQuality = 12;
 
   for (let step = 0; step < 8; step++) {
-    const nextW = Math.max(64, Math.round(originalWidth * scale));
-    const nextH = Math.max(64, Math.round(originalHeight * scale));
+    const nextW = Math.max(64, Math.round(baseWidth * scale));
+    const nextH = Math.max(64, Math.round(baseHeight * scale));
     const scaledCanvas = document.createElement('canvas');
     scaledCanvas.width = nextW;
     scaledCanvas.height = nextH;
@@ -344,11 +406,13 @@ export async function compressToTargetKb(
         blob: attempt.blob,
         width: nextW,
         height: nextH,
-        originalWidth,
-        originalHeight,
+        originalWidth: sourceCanvas.width,
+        originalHeight: sourceCanvas.height,
         qualityUsed: Math.round(attempt.quality * 100),
         scaledDown: true,
         previewUrl: URL.createObjectURL(attempt.blob),
+        sourceCanvas,
+        originalPreviewUrl,
       };
     }
 
@@ -363,11 +427,13 @@ export async function compressToTargetKb(
     blob: lastBlob,
     width: lastWidth,
     height: lastHeight,
-    originalWidth,
-    originalHeight,
+    originalWidth: sourceCanvas.width,
+    originalHeight: sourceCanvas.height,
     qualityUsed: lastQuality,
     scaledDown: true,
     previewUrl: URL.createObjectURL(lastBlob),
+    sourceCanvas,
+    originalPreviewUrl,
   };
 }
 
@@ -381,6 +447,9 @@ export async function resizeImageFile(
     maintainAspect: boolean;
     outputMime: 'original' | 'image/jpeg' | 'image/png' | 'image/webp';
     quality: number;
+    sourceCanvas?: HTMLCanvasElement;
+    originalPreviewUrl?: string;
+    edits?: ImageEditState;
   },
 ): Promise<{
   blob: Blob;
@@ -390,8 +459,21 @@ export async function resizeImageFile(
   originalHeight: number;
   outputExt: string;
   previewUrl: string;
+  sourceCanvas: HTMLCanvasElement;
+  originalPreviewUrl: string;
 }> {
-  const { canvas: srcCanvas, width: origW, height: origH } = await decodeFileToCanvas(file);
+  let sourceCanvas = options.sourceCanvas;
+  let originalPreviewUrl = options.originalPreviewUrl;
+
+  if (!sourceCanvas || !originalPreviewUrl) {
+    const decoded = await decodeFileToCanvas(file);
+    sourceCanvas = decoded.canvas;
+    originalPreviewUrl = decoded.originalPreviewUrl;
+  }
+
+  const workingCanvas = getWorkingCanvas(sourceCanvas, options.edits);
+  const origW = workingCanvas.width;
+  const origH = workingCanvas.height;
 
   let targetW = origW;
   let targetH = origH;
@@ -429,7 +511,7 @@ export async function resizeImageFile(
   if (!ctx) throw new Error('Browser canvas context is unavailable.');
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(srcCanvas, 0, 0, targetW, targetH);
+  ctx.drawImage(workingCanvas, 0, 0, targetW, targetH);
 
   let resolvedMime: 'image/jpeg' | 'image/png' | 'image/webp' = 'image/jpeg';
   if (options.outputMime === 'original') {
@@ -453,6 +535,8 @@ export async function resizeImageFile(
     originalHeight: origH,
     outputExt,
     previewUrl: URL.createObjectURL(blob),
+    sourceCanvas,
+    originalPreviewUrl,
   };
 }
 
@@ -571,14 +655,32 @@ export async function inspectExifMetadata(file: File): Promise<ExifInspectionRes
   }
 }
 
-export async function stripExifMetadata(file: File): Promise<{
+export async function stripExifMetadata(
+  file: File,
+  options?: {
+    sourceCanvas?: HTMLCanvasElement;
+    originalPreviewUrl?: string;
+    edits?: ImageEditState;
+  },
+): Promise<{
   blob: Blob;
   outputExt: string;
   width: number;
   height: number;
   previewUrl: string;
+  sourceCanvas: HTMLCanvasElement;
+  originalPreviewUrl: string;
 }> {
-  const { canvas, width, height } = await decodeFileToCanvas(file);
+  let sourceCanvas = options?.sourceCanvas;
+  let originalPreviewUrl = options?.originalPreviewUrl;
+
+  if (!sourceCanvas || !originalPreviewUrl) {
+    const decoded = await decodeFileToCanvas(file);
+    sourceCanvas = decoded.canvas;
+    originalPreviewUrl = decoded.originalPreviewUrl;
+  }
+
+  const workingCanvas = getWorkingCanvas(sourceCanvas, options?.edits);
   const ext = getFileExtension(file.name);
   let targetMime: 'image/jpeg' | 'image/png' | 'image/webp' = 'image/jpeg';
   let outputExt = 'jpg';
@@ -591,18 +693,20 @@ export async function stripExifMetadata(file: File): Promise<{
     outputExt = 'webp';
   }
 
-  const blob = await canvasToBlob(canvas, targetMime, 0.94);
+  const blob = await canvasToBlob(workingCanvas, targetMime, 0.94);
   return {
     blob,
     outputExt,
-    width,
-    height,
+    width: workingCanvas.width,
+    height: workingCanvas.height,
     previewUrl: URL.createObjectURL(blob),
+    sourceCanvas,
+    originalPreviewUrl,
   };
 }
 
 export async function createPdfFromImages(
-  files: File[],
+  items: Array<{ file: File; sourceCanvas?: HTMLCanvasElement; edits?: ImageEditState }>,
   options: {
     pageSize: 'a4' | 'letter';
     orientation: 'auto' | 'portrait' | 'landscape';
@@ -610,15 +714,19 @@ export async function createPdfFromImages(
   },
   onProgress?: (completed: number, total: number) => void,
 ): Promise<Blob> {
-  if (files.length === 0) {
+  if (items.length === 0) {
     throw new Error('Please add at least one image before creating a PDF.');
   }
 
   let doc: jsPDF | null = null;
 
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    const { canvas, width, height } = await decodeFileToCanvas(file);
+  for (let i = 0; i < items.length; i++) {
+    const entry = items[i];
+    const baseCanvas =
+      entry.sourceCanvas ?? (await decodeFileToCanvas(entry.file)).canvas;
+    const finalCanvas = getWorkingCanvas(baseCanvas, entry.edits);
+    const width = finalCanvas.width;
+    const height = finalCanvas.height;
 
     const pageOrientation: 'portrait' | 'landscape' =
       options.orientation === 'auto'
@@ -649,10 +757,10 @@ export async function createPdfFromImages(
     const x = (pageWidth - drawW) / 2;
     const y = (pageHeight - drawH) / 2;
 
-    const imgDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    const imgDataUrl = finalCanvas.toDataURL('image/jpeg', 0.92);
     doc.addImage(imgDataUrl, 'JPEG', x, y, drawW, drawH, undefined, 'FAST');
 
-    if (onProgress) onProgress(i + 1, files.length);
+    if (onProgress) onProgress(i + 1, items.length);
   }
 
   if (!doc) {
@@ -664,36 +772,15 @@ export async function createPdfFromImages(
 
 export async function createThumbnailPreview(file: File): Promise<{
   previewUrl: string;
-  width?: number;
-  height?: number;
+  sourceCanvas: HTMLCanvasElement;
+  width: number;
+  height: number;
 }> {
-  if (isHeicFile(file)) {
-    const converted = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.75 });
-    const blob = Array.isArray(converted) ? converted[0] : converted;
-    const img = await decodeBlobToImageElement(blob, file.name);
-    return {
-      previewUrl: URL.createObjectURL(blob),
-      width: img.naturalWidth,
-      height: img.naturalHeight,
-    };
-  }
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Preview load error'));
-      el.src = url;
-    });
-    return {
-      previewUrl: url,
-      width: img.naturalWidth,
-      height: img.naturalHeight,
-    };
-  } catch {
-    URL.revokeObjectURL(url);
-    throw new Error(
-      `Preview unavailable for "${file.name}". Your browser may not support decoding this format.`,
-    );
-  }
+  const decoded = await decodeFileToCanvas(file);
+  return {
+    previewUrl: decoded.originalPreviewUrl,
+    sourceCanvas: decoded.canvas,
+    width: decoded.width,
+    height: decoded.height,
+  };
 }

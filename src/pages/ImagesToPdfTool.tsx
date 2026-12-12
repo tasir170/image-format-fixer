@@ -8,27 +8,31 @@ import {
   Loader2,
   Trash2,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { DropZone } from '../components/DropZone';
+import { EditableImageEntry, ImagePreviewEditor } from '../components/ImagePreviewEditor';
+import {
+  AnimatedCheckmark,
+  MagneticButton,
+  ShimmerProgressBar,
+} from '../components/MotionPrimitives';
 import { ToolPageShell } from '../components/ToolPageShell';
 import { TOOL_BY_ID } from '../data/tools';
+import {
+  createDefaultEditState,
+  isEditStateModified,
+  renderEditedCanvas,
+} from '../lib/imageEditor';
 import {
   createPdfFromImages,
   createThumbnailPreview,
   formatBytes,
+  getSourceFormatLabel,
   triggerDownload,
 } from '../lib/imageProcessor';
 import { useRouter } from '../lib/router';
-
-interface PdfPageItem {
-  id: string;
-  file: File;
-  previewUrl?: string;
-  width?: number;
-  height?: number;
-  loading: boolean;
-  error?: string;
-}
+import { useEditableQueue } from '../lib/useEditableQueue';
 
 export function ImagesToPdfTool({
   isDark,
@@ -40,7 +44,21 @@ export function ImagesToPdfTool({
   const tool = TOOL_BY_ID['images-to-pdf'];
   const { consumePendingFiles } = useRouter();
 
-  const [pages, setPages] = useState<PdfPageItem[]>([]);
+  const {
+    items: pages,
+    setItems: setPages,
+    selectedId,
+    setSelectedId,
+    trackUrl,
+    applyEditUpdate,
+    undoEdit,
+    redoEdit,
+    resetAllEdits,
+    duplicateItem,
+    removeItem,
+    clearAll,
+  } = useEditableQueue<EditableImageEntry>();
+
   const [pageSize, setPageSize] = useState<'a4' | 'letter'>('a4');
   const [orientation, setOrientation] = useState<'auto' | 'portrait' | 'landscape'>('auto');
   const [marginMm, setMarginMm] = useState<number>(10);
@@ -48,54 +66,61 @@ export function ImagesToPdfTool({
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const urlsRef = useRef<string[]>([]);
 
-  useEffect(() => {
-    return () => {
-      urlsRef.current.forEach((u) => URL.revokeObjectURL(u));
-    };
-  }, []);
+  const enqueueFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      setPdfError(null);
 
-  const enqueueFiles = useCallback(async (files: File[]) => {
-    if (files.length === 0) return;
-    setPdfError(null);
+      const placeholders: EditableImageEntry[] = files.map((file) => ({
+        id: `${file.name}-${file.size}-${crypto.randomUUID()}`,
+        file,
+        outputName: file.name,
+        sourceFormat: getSourceFormatLabel(file),
+        targetFormat: 'PDF Page',
+        status: 'processing',
+        edits: createDefaultEditState(),
+        historyPast: [],
+        historyFuture: [],
+      }));
 
-    const placeholders: PdfPageItem[] = files.map((file) => ({
-      id: `${file.name}-${file.size}-${crypto.randomUUID()}`,
-      file,
-      loading: true,
-    }));
+      setPages((prev) => [...prev, ...placeholders]);
+      setSelectedId((prev) => prev ?? placeholders[0].id);
 
-    setPages((prev) => [...prev, ...placeholders]);
-
-    for (const entry of placeholders) {
-      try {
-        const preview = await createThumbnailPreview(entry.file);
-        urlsRef.current.push(preview.previewUrl);
-        setPages((prev) =>
-          prev.map((p) =>
-            p.id === entry.id
-              ? {
-                  ...p,
-                  loading: false,
-                  previewUrl: preview.previewUrl,
-                  width: preview.width,
-                  height: preview.height,
-                }
-              : p,
-          ),
-        );
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Unable to decode this image for PDF.';
-        setPages((prev) =>
-          prev.map((p) =>
-            p.id === entry.id ? { ...p, loading: false, error: message } : p,
-          ),
-        );
+      for (const entry of placeholders) {
+        try {
+          const preview = await createThumbnailPreview(entry.file);
+          trackUrl(preview.previewUrl);
+          setPages((prev) =>
+            prev.map((p) =>
+              p.id === entry.id
+                ? {
+                    ...p,
+                    status: 'done',
+                    sourceCanvas: preview.sourceCanvas,
+                    originalPreviewUrl: preview.previewUrl,
+                    resultPreviewUrl: preview.previewUrl,
+                    originalWidth: preview.width,
+                    originalHeight: preview.height,
+                    resultWidth: preview.width,
+                    resultHeight: preview.height,
+                  }
+                : p,
+            ),
+          );
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : 'Unable to decode this image for PDF.';
+          setPages((prev) =>
+            prev.map((p) =>
+              p.id === entry.id ? { ...p, status: 'error', error: message } : p,
+            ),
+          );
+        }
       }
-    }
-  }, []);
+    },
+    [setPages, setSelectedId, trackUrl],
+  );
 
   useEffect(() => {
     const initial = consumePendingFiles();
@@ -103,6 +128,43 @@ export function ImagesToPdfTool({
       void enqueueFiles(initial);
     }
   }, [consumePendingFiles, enqueueFiles]);
+
+  // Keep page dimensions / thumbnail updated when edits are applied
+  const refreshEditedDimensions = useCallback(
+    (updated: EditableImageEntry) => {
+      if (!updated.sourceCanvas) return;
+      const previewCanvas = renderEditedCanvas(updated.sourceCanvas, updated.edits, {
+        maxDimension: 600,
+      });
+      const outW = updated.edits.crop
+        ? Math.max(1, Math.round(updated.sourceCanvas.width * updated.edits.crop.w))
+        : updated.sourceCanvas.width;
+      const outH = updated.edits.crop
+        ? Math.max(1, Math.round(updated.sourceCanvas.height * updated.edits.crop.h))
+        : updated.sourceCanvas.height;
+      const rotatedW =
+        updated.edits.rotation === 90 || updated.edits.rotation === 270 ? outH : outW;
+      const rotatedH =
+        updated.edits.rotation === 90 || updated.edits.rotation === 270 ? outW : outH;
+      const thumbUrl = isEditStateModified(updated.edits)
+        ? previewCanvas.toDataURL('image/jpeg', 0.85)
+        : updated.originalPreviewUrl;
+
+      setPages((prev) =>
+        prev.map((p) =>
+          p.id === updated.id
+            ? {
+                ...p,
+                resultPreviewUrl: thumbUrl,
+                resultWidth: rotatedW,
+                resultHeight: rotatedH,
+              }
+            : p,
+        ),
+      );
+    },
+    [setPages],
+  );
 
   const movePage = (index: number, direction: -1 | 1) => {
     setPages((prev) => {
@@ -132,7 +194,7 @@ export function ImagesToPdfTool({
   };
 
   const handleCreatePdf = async () => {
-    const validPages = pages.filter((p) => !p.error);
+    const validPages = pages.filter((p) => p.status === 'done');
     if (validPages.length === 0) return;
     setBuilding(true);
     setPdfError(null);
@@ -140,7 +202,11 @@ export function ImagesToPdfTool({
 
     try {
       const blob = await createPdfFromImages(
-        validPages.map((p) => p.file),
+        validPages.map((p) => ({
+          file: p.file,
+          sourceCanvas: p.sourceCanvas,
+          edits: p.edits,
+        })),
         { pageSize, orientation, marginMm },
         (done, total) => setProgress({ done, total }),
       );
@@ -155,7 +221,7 @@ export function ImagesToPdfTool({
     }
   };
 
-  const readyCount = pages.filter((p) => !p.loading && !p.error).length;
+  const readyCount = pages.filter((p) => p.status === 'done').length;
 
   return (
     <ToolPageShell tool={tool} isDark={isDark} onToggleTheme={onToggleTheme}>
@@ -226,7 +292,7 @@ export function ImagesToPdfTool({
         onFilesSelected={(files) => void enqueueFiles(files)}
         compact={pages.length > 0}
         headline="Drop JPG, PNG, WebP, or HEIC images to combine into PDF"
-        subline="Reorder pages below, pick A4 or Letter, and export locally · Zero uploads"
+        subline="Built-in preview & editor per page · Reorder pages, pick A4 or Letter · Zero uploads"
         buttonLabel="Add Images to PDF"
       />
 
@@ -240,6 +306,24 @@ export function ImagesToPdfTool({
         </div>
       )}
 
+      {/* Interactive Large Preview & Editor */}
+      {pages.length > 0 && (
+        <ImagePreviewEditor
+          items={pages}
+          selectedId={selectedId}
+          onSelectId={setSelectedId}
+          onUpdateEdits={(id, nextEdits, opts) =>
+            applyEditUpdate(id, nextEdits, opts, refreshEditedDimensions)
+          }
+          onUndo={(id) => undoEdit(id, refreshEditedDimensions)}
+          onRedo={(id) => redoEdit(id, refreshEditedDimensions)}
+          onResetAll={(id) => resetAllEdits(id, refreshEditedDimensions)}
+          onDuplicate={duplicateItem}
+          onRemove={removeItem}
+          supportsBeforeAfter={false}
+        />
+      )}
+
       {/* Reorderable Pages & Create PDF */}
       {pages.length > 0 && (
         <div className="mt-6 rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
@@ -249,25 +333,24 @@ export function ImagesToPdfTool({
                 {pages.length} {pages.length === 1 ? 'page' : 'pages'} in PDF
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
-                Drag rows or use arrows to reorder pages before exporting.
+                Click a row to edit that page above, or drag / use arrows to reorder.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => setPages([])}
+                onClick={clearAll}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Clear All</span>
               </button>
 
-              <button
-                type="button"
+              <MagneticButton
                 onClick={() => void handleCreatePdf()}
                 disabled={building || readyCount === 0}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:from-indigo-500 hover:to-violet-500 disabled:opacity-60 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:from-indigo-500 hover:to-violet-500 disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 {building ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -279,100 +362,130 @@ export function ImagesToPdfTool({
                     ? `Building PDF (${progress.done}/${progress.total})...`
                     : `Create & Download PDF (${readyCount})`}
                 </span>
-              </button>
+              </MagneticButton>
             </div>
           </div>
 
           <ul className="divide-y divide-slate-200 dark:divide-zinc-800">
-            {pages.map((page, index) => (
-              <li
-                key={page.id}
-                draggable
-                onDragStart={() => handleDragStart(index)}
-                onDragOver={(e) => handleDragOverRow(e, index)}
-                onDragEnd={() => setDragIndex(null)}
-                className={`flex items-center justify-between gap-4 px-5 py-3.5 transition-colors ${
-                  dragIndex === index ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-3.5">
-                  <span
-                    aria-hidden="true"
-                    className="cursor-grab text-slate-400 hover:text-slate-600 dark:text-zinc-500"
+            <AnimatePresence initial={false}>
+              {pages.map((page, index) => {
+                const isSelected = page.id === selectedId;
+                return (
+                  <motion.li
+                    key={page.id}
+                    initial={{ opacity: 0, y: 12, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, x: -16 }}
+                    transition={{ type: 'spring', stiffness: 300, damping: 26 }}
+                    draggable
+                    onDragStart={() => handleDragStart(index)}
+                    onDragOver={(e) => handleDragOverRow(e, index)}
+                    onDragEnd={() => setDragIndex(null)}
+                    onClick={() => setSelectedId(page.id)}
+                    className={`flex cursor-pointer items-center justify-between gap-4 px-5 py-3.5 transition-colors ${
+                      dragIndex === index
+                        ? 'bg-indigo-50/80 dark:bg-indigo-950/35'
+                        : isSelected
+                          ? 'bg-indigo-50/50 dark:bg-indigo-950/20'
+                          : 'hover:bg-slate-50/70 dark:hover:bg-zinc-800/40'
+                    }`}
                   >
-                    <GripVertical className="h-4 w-4" />
-                  </span>
-
-                  <span className="w-12 shrink-0 font-mono text-xs font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
-                    Page {index + 1}
-                  </span>
-
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-zinc-800 dark:bg-zinc-800">
-                    {page.previewUrl ? (
-                      <img
-                        src={page.previewUrl}
-                        alt={`Page ${index + 1}: ${page.file.name}`}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : page.error ? (
-                      <AlertCircle className="h-4 w-4 text-rose-500" aria-hidden="true" />
-                    ) : page.loading ? (
-                      <Loader2
-                        className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400"
+                    <div className="flex min-w-0 items-center gap-3.5">
+                      <span
                         aria-hidden="true"
-                      />
-                    ) : (
-                      <FileText className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                    )}
-                  </div>
+                        className="cursor-grab text-slate-400 hover:text-slate-600 dark:text-zinc-500"
+                      >
+                        <GripVertical className="h-4 w-4" />
+                      </span>
 
-                  <div className="min-w-0">
-                    <p className="truncate font-display text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                      {page.file.name}
-                    </p>
-                    {page.error ? (
-                      <p className="mt-0.5 text-xs font-medium text-rose-600 dark:text-rose-400">
-                        {page.error}
-                      </p>
-                    ) : (
-                      <p className="mt-0.5 font-mono text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
-                        {formatBytes(page.file.size)}
-                        {page.width && page.height ? ` · ${page.width} × ${page.height}` : ''}
-                      </p>
-                    )}
-                  </div>
-                </div>
+                      <span className="w-12 shrink-0 font-mono text-xs font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                        Page {index + 1}
+                      </span>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    aria-label={`Move ${page.file.name} up`}
-                    disabled={index === 0}
-                    onClick={() => movePage(index, -1)}
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-35 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                  >
-                    <ArrowUp className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Move ${page.file.name} down`}
-                    disabled={index === pages.length - 1}
-                    onClick={() => movePage(index, 1)}
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-35 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                  >
-                    <ArrowDown className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${page.file.name}`}
-                    onClick={() => setPages((prev) => prev.filter((p) => p.id !== page.id))}
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition-colors hover:bg-slate-100 hover:text-rose-600 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
-              </li>
-            ))}
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-zinc-800 dark:bg-zinc-800">
+                        {page.resultPreviewUrl ? (
+                          <img
+                            src={page.resultPreviewUrl}
+                            alt={`Page ${index + 1}: ${page.file.name}`}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : page.error ? (
+                          <AlertCircle className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                        ) : page.status === 'processing' ? (
+                          <Loader2
+                            className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <FileText className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                        )}
+                      </div>
+
+                      <div className="min-w-0">
+                        <p className="truncate font-display text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                          {page.file.name}
+                        </p>
+                        {page.status === 'processing' ? (
+                          <div className="mt-1">
+                            <ShimmerProgressBar label="Decoding page..." />
+                          </div>
+                        ) : page.error ? (
+                          <p className="mt-0.5 text-xs font-medium text-rose-600 dark:text-rose-400">
+                            {page.error}
+                          </p>
+                        ) : (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
+                            <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                              <AnimatedCheckmark />
+                              Ready
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">
+                              {formatBytes(page.file.size)}
+                              {page.resultWidth && page.resultHeight
+                                ? ` · ${page.resultWidth} × ${page.resultHeight}`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        aria-label={`Move ${page.file.name} up`}
+                        disabled={index === 0}
+                        onClick={() => movePage(index, -1)}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-35 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      >
+                        <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Move ${page.file.name} down`}
+                        disabled={index === pages.length - 1}
+                        onClick={() => movePage(index, 1)}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-35 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      >
+                        <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${page.file.name}`}
+                        onClick={() => removeItem(page.id)}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition-colors hover:bg-slate-100 hover:text-rose-600 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </motion.li>
+                );
+              })}
+            </AnimatePresence>
           </ul>
         </div>
       )}
