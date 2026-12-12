@@ -1,0 +1,32 @@
+# Image Format Fixer
+
+> Free, instant, 100% client-side image converter, compressor, resizer, EXIF metadata remover, and PDF maker. Your files never leave your device.
+
+Image Format Fixer processes every image directly inside the user's web browser using WebAssembly, HTML5 Canvas, and client-side JavaScript libraries. No images are ever uploaded to a remote server, no account or sign-up is required, and there are no usage paywalls.
+
+## Privacy & Processing Model
+
+- **Zero Server Uploads**: All decoding, format conversion, compression, resizing, EXIF inspection/stripping, and PDF generation occur in local browser memory.
+- **No Accounts or Tracking of Files**: No sign-up, no login, and no server-side storage or logging of user images.
+- **Cross-Platform**: Works directly in modern browsers on Windows, macOS, Linux, Android, and iPhone/iPad.
+
+## Tools & URLs
+
+- [Homepage — Free Online Image Converter](https://imageformatfixer.example/): Overview, instant drag-and-drop router, and directory of all image tools.
+- [HEIC to JPG Converter](https://imageformatfixer.example/heic-to-jpg): Convert iPhone HEIC/HEIF photos to standard JPG in batches with adjustable quality and ZIP download.
+- [HEIC to PNG Converter](https://imageformatfixer.example/heic-to-png): Convert iPhone HEIC photos to lossless PNG files with batch ZIP export.
+- [WebP to JPG Converter](https://imageformatfixer.example/webp-to-jpg): Convert WebP images to universally compatible JPG files with quality control and ZIP export.
+- [WebP to PNG Converter](https://imageformatfixer.example/webp-to-png): Convert WebP images to lossless PNG while preserving alpha transparency.
+- [AVIF to JPG Converter](https://imageformatfixer.example/avif-to-jpg): Convert modern AVIF photos to standard JPG in batches with ZIP export.
+- [JPG to WebP Converter](https://imageformatfixer.example/jpg-to-webp): Convert JPEG photos to smaller WebP files with an adjustable quality slider.
+- [PNG to WebP Converter](https://imageformatfixer.example/png-to-webp): Convert PNG images and transparent graphics to WebP with an adjustable quality slider.
+- [Compress Image to Exact Size](https://imageformatfixer.example/compress-image): Compress photos to exact target sizes (20KB, 50KB, 100KB, 200KB, 500KB, 1MB, or custom KB) with before/after size comparison.
+- [Resize Image](https://imageformatfixer.example/resize-image): Resize images by exact pixel dimensions, percentage scaling, or social/standard presets with aspect-ratio lock.
+- [Remove EXIF Metadata](https://imageformatfixer.example/remove-exif): Inspect GPS coordinates, camera model, lens, and capture metadata inside photos, then strip all EXIF/XMP metadata cleanly.
+- [Images to PDF](https://imageformatfixer.example/images-to-pdf): Merge JPG, PNG, WebP, and HEIC images into a single multi-page PDF with page reordering and A4/Letter sizing.
+
+## Information & Policies
+
+- [About Image Format Fixer](https://imageformatfixer.example/about)
+- [Privacy Policy](https://imageformatfixer.example/privacy)
+- [Contact](https://imageformatfixer.example/contact)

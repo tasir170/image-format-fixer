@@ -1,0 +1,6 @@
+{
+  "name": "Image Format Fixer",
+  "description": "Free online client-side image converter, compressor, resizer, EXIF remover, and PDF maker. Your files never leave your device.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
